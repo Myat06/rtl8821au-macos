@@ -8,16 +8,7 @@ cd "$(dirname "$0")/.." || exit 1
 [ -x ./scan ] && [ -x ./alfa-netd ] || { echo "Run 'make' first."; exit 1; }
 
 echo "Scanning (about 20 s) ..."
-# columns: signal<TAB>channels<TAB>ssid. The scan pads names to 32 chars, so a
-# trailing space in a name is lost here; it is restored from the Keychain below.
-list=$(./scan --no-color 2>/dev/null | awk '
-  /^SSID / { go = 1; next }
-  go && length($0) > 40 {
-    ssid = substr($0, 1, 32); sub(/ +$/, "", ssid)
-    n = split(substr($0, 34), f, " ")
-    if (ssid != "" && ssid != "<hidden>" && f[4] == "WPA/WEP" && f[2] ~ /(^|,)([1-9]|1[0-3])(,|$)/)
-      printf "%s\t%s\t%s\n", f[1], f[2], ssid
-  }')
+list=$(./scripts/wifi-list.sh) || exit 1
 
 if [ -n "$list" ]; then
   echo; echo " #  Signal  Channels      Network"
@@ -34,10 +25,7 @@ fi
 [ -n "$ssid" ] || { echo "No network chosen."; exit 1; }
 
 # A name with a trailing space (e.g. an iPhone hotspot) is saved with that space.
-if ! security find-generic-password -s alfa-netd -a "$ssid" >/dev/null 2>&1 &&
-   security find-generic-password -s alfa-netd -a "$ssid " >/dev/null 2>&1; then
-  ssid="$ssid "
-fi
+acct=$(./scripts/wifi-acct.sh "$ssid") && ssid=$acct
 if ! security find-generic-password -s alfa-netd -a "$ssid" >/dev/null 2>&1; then
   echo "Enter the password for \"$ssid\" (typed twice, not shown):"
   security add-generic-password -s alfa-netd -a "$ssid" -w || exit 1
