@@ -87,7 +87,11 @@ static void set_dns(const char *ifn, const uint8_t dns[4]) {
     if (!p) return;
     fprintf(p, "open\n");
     fprintf(p, "d.init\n");
-    fprintf(p, "d.add ServerAddresses * %u.%u.%u.%u\n", dns[0], dns[1], dns[2], dns[3]);
+    /* The network's DNS first, then public ones: some networks hand out a DNS server
+     * that does not answer (seen on campus Wi-Fi), which looked like "no internet". */
+    char ip[16]; snprintf(ip, sizeof(ip), "%u.%u.%u.%u", dns[0], dns[1], dns[2], dns[3]);
+    fprintf(p, "d.add ServerAddresses * %s%s%s\n", ip,
+            strcmp(ip, "1.1.1.1") ? " 1.1.1.1" : "", strcmp(ip, "8.8.8.8") ? " 8.8.8.8" : "");
     /* Empty match domain = matches every name, so this resolver is tried before the
      * other interfaces' (e.g. a USB LAN's) instead of after their timeouts. */
     fprintf(p, "d.add SupplementalMatchDomains * \"\"\n");
