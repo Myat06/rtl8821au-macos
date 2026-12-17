@@ -72,7 +72,8 @@ static char g_wifi_dev[16] = "";   /* Apple Wi-Fi device (e.g. en0) */
 static int  g_wifi_off = 0;         /* we turned Apple Wi-Fi off */
 static volatile sig_atomic_t g_stop = 0;
 static const char *g_stop_file = NULL;
-static volatile sig_atomic_t g_lost = 0;  /* AP dropped us: exit code 3 so a caller can reconnect */   /* --stop-file: stop cleanly once this file exists (for the Mac app) */
+static volatile sig_atomic_t g_lost = 0;  /* AP dropped us: exit code 3 so a caller can reconnect */
+static int g_deauth_to_us = 0;            /* a deauth/disassoc addressed to us (or broadcast) was seen */   /* --stop-file: stop cleanly once this file exists (for the Mac app) */
 
 /* Set/remove DNS for the bridge (macOS does not automatically use utun
  * interfaces as a DNS source -- without this only IP-based traffic works,
@@ -369,10 +370,10 @@ static void on_frame(const uint8_t *f, uint32_t len, void *v) {
             uint16_t reason = f[24] | (f[25] << 8);
             fprintf(stderr, "[link] AP %s us (reason=%u) -- the AP ended the connection, not us.\n",
                     (fc0 & 0xFC) == 0xC0 ? "deauthenticated" : "disassociated", reason);
-            /* Addressed to us (or broadcast): the association is gone and unicast RX stops,
-             * so stop cleanly instead of staying up with a dead link. */
+            /* Addressed to us (or broadcast): maybe dropped. The main loop declares the link lost
+             * only if unicast RX also stalls -- busy APs send stray deauths that change nothing. */
             static const uint8_t bcast[6] = {0xff,0xff,0xff,0xff,0xff,0xff};
-            if (memcmp(f+4, K.sa, 6) == 0 || memcmp(f+4, bcast, 6) == 0) { g_lost = 1; g_stop = 1; }
+            if (memcmp(f+4, K.sa, 6) == 0 || memcmp(f+4, bcast, 6) == 0) g_deauth_to_us = 1;
         }
         return;
     }
@@ -563,6 +564,7 @@ static int scan_for_ssid(libusb_device_handle *h, const char *ssid, int *out_cha
 }
 
 int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IOLBF, 0);   /* line-buffered, so a log file shows progress as it happens */
     if (argc < 2) { printf("Usage: sudo %s <ssid> [--default] [--psk-stdin]\n", argv[0]); return 1; }
     if (geteuid() != 0) { printf("Needs root: sudo %s ...\n", argv[0]); return 1; }
     const char *ssid = argv[1];
@@ -814,6 +816,14 @@ int main(int argc, char **argv) {
         if (time(NULL) != last) {
             last = time(NULL);
             if (g_stop_file && access(g_stop_file, F_OK) == 0) g_stop = 1;
+            /* Lost: dropped by the AP and nothing unicast received for 20 s. Seen live on campus
+             * Wi-Fi: after a deauth, unicast RX froze while the bridge stayed up for minutes. */
+            static long uni_last = -1; static time_t uni_t = 0;
+            if (c_uni_seen != uni_last) { uni_last = c_uni_seen; uni_t = last; g_deauth_to_us = 0; }
+            else if (g_deauth_to_us && last - uni_t >= 20) {
+                fprintf(stderr, "[link] lost: dropped by the AP, no unicast for %ld s\n", (long)(last - uni_t));
+                g_lost = 1; g_stop = 1;
+            }
             /* Keepalive / wake: a null-data frame with PM=0 tells the AP we are
              * awake. If the TIM says it buffers for us, this makes it flush. */
             if (c_tx == last_tx_count || g_tim_set) {

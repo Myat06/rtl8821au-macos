@@ -83,6 +83,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var scanError: String?
     var since: Date?
     var stopAsked: Date?
+    var connectStarted = Date()
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let menu = NSMenu(); menu.delegate = self; item.menu = menu
@@ -138,7 +139,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .connecting(let n):
             let l = log()
             if upAfterLastDrop(l) { since = Date(); set(.connected(n)) }
-            else if !daemonRunning() && !l.isEmpty {
+            else if !daemonRunning() && Date().timeIntervalSince(connectStarted) > 8 {
                 set(.idle)
                 let last = l.split(separator: "\n").suffix(4).joined(separator: "\n")
                 alert("Could not connect to \(n)", last.isEmpty ? "The connection did not start." : last)
@@ -254,7 +255,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // waits for it to end and the app freezes for the whole session.
         let cmd = "{ install -d -o root -g wheel -m 755 \(libDir) && install -o root -g wheel -m 755 \(files) \(libDir)/ && rm -rf \(shq(stage)) && "
             + "\(libDir)/wifi-gui-run.sh \(shq(a)) \(shq(pskPath)) \(shq(stopPath)); } > \(shq(logPath)) 2>&1 < /dev/null &"
-        set(.connecting(name))
+        set(.connecting(name)); connectStarted = Date()
         if !runAsAdmin(cmd) { unlink(pskPath); try? FileManager.default.removeItem(atPath: stage); set(.idle) }
     }
 
