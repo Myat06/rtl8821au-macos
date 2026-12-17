@@ -17,9 +17,14 @@ end alive
 on stopBridge()
 	do shell script "touch " & quoted form of stopFile
 	repeat 20 times
-		if not my alive() then exit repeat
+		if not my alive() then return true
 		delay 1
 	end repeat
+	-- did not stop on its own: ask the system to stop it (one more password prompt)
+	try
+		do shell script "pkill -INT -x alfa-netd; sleep 6; pkill -TERM -x alfa-netd; sleep 3" with administrator privileges
+	end try
+	return not my alive()
 end stopBridge
 
 on esc(t)
@@ -69,8 +74,11 @@ on run
 	if my alive() then
 		set r to display alert "Already connected" message "The adapter bridge is running." buttons {"Leave it", "Stop it"} default button "Leave it"
 		if button returned of r is "Stop it" then
-			my stopBridge()
-			display notification "Disconnected, Mac Wi-Fi restored." with title ttl
+			if my stopBridge() then
+				display notification "Disconnected, Mac Wi-Fi restored." with title ttl
+			else
+				display alert "Could not stop the bridge" message "Run in Terminal: sudo pkill -INT -x alfa-netd" as critical
+			end if
 		end if
 		return
 	end if
@@ -157,6 +165,9 @@ on run
 			return
 		end if
 	end repeat
-	my stopBridge()
-	display notification "Disconnected, Mac Wi-Fi restored." with title ttl
+	if my stopBridge() then
+		display notification "Disconnected, Mac Wi-Fi restored." with title ttl
+	else
+		display alert "Could not stop the bridge" message "Run in Terminal: sudo pkill -INT -x alfa-netd" as critical
+	end if
 end run

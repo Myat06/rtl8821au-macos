@@ -71,6 +71,7 @@ static char g_ifn[32] = "";
 static char g_wifi_dev[16] = "";   /* Apple Wi-Fi device (e.g. en0) */
 static int  g_wifi_off = 0;         /* we turned Apple Wi-Fi off */
 static volatile sig_atomic_t g_stop = 0;
+static const char *g_stop_file = NULL;   /* --stop-file: stop cleanly once this file exists (for the Mac app) */
 
 /* Set/remove DNS for the bridge (macOS does not automatically use utun
  * interfaces as a DNS source -- without this only IP-based traffic works,
@@ -566,6 +567,7 @@ int main(int argc, char **argv) {
     for (int a = 2; a < argc; a++) {
         if (!strcmp(argv[a], "--default")) want_default = 1;
         else if (!strcmp(argv[a], "--psk-stdin")) psk_stdin = 1;
+        else if (!strcmp(argv[a], "--stop-file") && a + 1 < argc) g_stop_file = argv[++a];
         else { printf("Unknown option: %s\nUsage: sudo %s <ssid> [--default] [--psk-stdin]\n", argv[a], argv[0]); return 1; }
     }
 
@@ -802,6 +804,7 @@ int main(int argc, char **argv) {
         }
         if (time(NULL) != last) {
             last = time(NULL);
+            if (g_stop_file && access(g_stop_file, F_OK) == 0) g_stop = 1;
             /* Keepalive / wake: a null-data frame with PM=0 tells the AP we are
              * awake. If the TIM says it buffers for us, this makes it flush. */
             if (c_tx == last_tx_count || g_tim_set) {
