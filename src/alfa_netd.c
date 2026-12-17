@@ -501,7 +501,7 @@ static void on_frame(const uint8_t *f, uint32_t len, void *v) {
 }
 
 /* ---- SSID scan: find channel+BSSID so the user only has to name the network ---- */
-typedef struct { const char *target; int found; uint8_t bssid[6]; } ssid_scan_t;
+typedef struct { const char *target; int found; int chan; uint8_t bssid[6]; } ssid_scan_t;
 
 static void ssid_scan_cb(const uint8_t *f, uint32_t len, void *v) {
     ssid_scan_t *s = (ssid_scan_t *)v;
@@ -510,14 +510,16 @@ static void ssid_scan_cb(const uint8_t *f, uint32_t len, void *v) {
     if (fc != 0x80 && fc != 0x50) return;            /* Beacon (0x80) / Probe-Response (0x50) */
     const uint8_t *bssid = f + 16;                    /* addr3 */
     char ssid[33] = "";
+    int ds = 0;                                       /* DS Parameter Set = the AP's real channel */
     const uint8_t *ie = f + 36; int rem = (int)len - 36;
     while (rem >= 2) {
         int id = ie[0], l = ie[1];
         if (2 + l > rem) break;
-        if (id == 0) { int n = l > 32 ? 32 : l; memcpy(ssid, ie + 2, n); ssid[n] = 0; break; }
+        if (id == 0) { int n = l > 32 ? 32 : l; memcpy(ssid, ie + 2, n); ssid[n] = 0; }
+        else if (id == 3 && l >= 1) ds = ie[2];
         ie += 2 + l; rem -= 2 + l;
     }
-    if (ssid[0] && strcmp(ssid, s->target) == 0) { memcpy(s->bssid, bssid, 6); s->found = 1; }
+    if (ssid[0] && strcmp(ssid, s->target) == 0) { memcpy(s->bssid, bssid, 6); s->chan = ds; s->found = 1; }
 }
 
 /* Bring the chip up RX-only and hop 2.4GHz channels 1-13 looking for a beacon
@@ -536,9 +538,16 @@ static int scan_for_ssid(libusb_device_handle *h, const char *ssid, int *out_cha
          * TX power) anyway -- TX power for the channels swept here never
          * matters, since nothing is transmitted during the scan. */
         if (rtl_rx_bound_ops()->set_channel(h, chans[i], 0) != 0) continue;   /* chip ops, not the 8812AU routine */
-        rtl_rx_poll(h, 250, ssid_scan_cb, &s);
+        rtl_rx_poll(h, 800, ssid_scan_cb, &s);
         printf("\r  Channel %2d ...", chans[i]); fflush(stdout);
-        if (s.found) { printf("\n"); *out_channel = chans[i]; memcpy(out_bssid, s.bssid, 6); return 0; }
+        if (s.found) {
+            /* A beacon can be heard on a neighbouring channel; the AP itself is on
+             * the channel in its DS Parameter Set. Fall back to where we heard it. */
+            int ch = (s.chan >= 1 && s.chan <= 13) ? s.chan : chans[i];
+            printf("\n");
+            if (ch != chans[i]) printf("  Heard on channel %d, AP is on channel %d\n", chans[i], ch);
+            *out_channel = ch; memcpy(out_bssid, s.bssid, 6); return 0;
+        }
     }
     printf("\n");
     return -1;
