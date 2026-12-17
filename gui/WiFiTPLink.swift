@@ -39,7 +39,10 @@ func runAsAdmin(_ cmd: String) -> Bool {
     return err == nil
 }
 
-func daemonRunning() -> Bool { run("/usr/bin/pgrep", ["-x", "alfa-netd"]).0 == 0 }
+/// The daemon, or the root helper between reconnect attempts.
+func daemonRunning() -> Bool {
+    run("/usr/bin/pgrep", ["-x", "alfa-netd"]).0 == 0 || run("/usr/bin/pgrep", ["-f", "tplink-wifi/wifi-gui-run.sh"]).0 == 0
+}
 
 /// Keychain account for a network: names with a trailing space (iPhone hotspots) are
 /// shown without it by the scan, so try both.
@@ -96,15 +99,20 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: state
 
     func updateIcon() {
-        let (sym, tip): (String, String)
+        // An antenna, not the Wi-Fi fan, so it is not mistaken for the Mac's own Wi-Fi.
+        let on = "antenna.radiowaves.left.and.right", off = on + ".slash"
+        let (sym, busy, tip): (String, Bool, String)
         switch state {
-        case .idle: (sym, tip) = ("wifi.slash", "TP-Link Wi-Fi: not connected")
-        case .scanning: (sym, tip) = ("wifi.exclamationmark", "TP-Link Wi-Fi: scanning")
-        case .connecting(let n): (sym, tip) = ("wifi.exclamationmark", "TP-Link Wi-Fi: connecting to \(n)")
-        case .connected(let n): (sym, tip) = ("wifi", "TP-Link Wi-Fi: \(n)")
-        case .stopping: (sym, tip) = ("wifi.exclamationmark", "TP-Link Wi-Fi: disconnecting")
+        case .idle: (sym, busy, tip) = (off, false, "TP-Link Wi-Fi: not connected")
+        case .scanning: (sym, busy, tip) = (on, true, "TP-Link Wi-Fi: scanning")
+        case .connecting(let n): (sym, busy, tip) = (on, true, "TP-Link Wi-Fi: connecting to \(n)")
+        case .connected(let n): (sym, busy, tip) = (on, false, "TP-Link Wi-Fi: \(n)")
+        case .stopping: (sym, busy, tip) = (off, true, "TP-Link Wi-Fi: disconnecting")
         }
         item.button?.image = NSImage(systemSymbolName: sym, accessibilityDescription: tip)
+        item.button?.title = " TP"
+        item.button?.imagePosition = .imageLeading
+        item.button?.alphaValue = busy ? 0.45 : 1
         item.button?.toolTip = tip
     }
 
@@ -118,17 +126,25 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return rest.range(of: end).map { String(rest[..<$0.lowerBound]) }
     }
 
+    /// "Bridge running" appears after the last "[app] connection dropped" line.
+    func upAfterLastDrop(_ l: String) -> Bool {
+        guard let up = l.range(of: "Bridge running", options: .backwards) else { return false }
+        guard let drop = l.range(of: "[app] connection dropped", options: .backwards) else { return true }
+        return up.lowerBound > drop.lowerBound
+    }
+
     func tick() {
         switch state {
         case .connecting(let n):
             let l = log()
-            if l.contains("Bridge running") { since = Date(); set(.connected(n)) }
+            if upAfterLastDrop(l) { since = Date(); set(.connected(n)) }
             else if !daemonRunning() && !l.isEmpty {
                 set(.idle)
                 let last = l.split(separator: "\n").suffix(4).joined(separator: "\n")
                 alert("Could not connect to \(n)", last.isEmpty ? "The connection did not start." : last)
             }
         case .connected(let n):
+            if !upAfterLastDrop(log()) && daemonRunning() { set(.connecting(n)); return }   // helper is reconnecting
             if !daemonRunning() { set(.idle); alert("Disconnected from \(n)", "The connection ended (the network may have dropped it).") }
         case .stopping:
             if !daemonRunning() { set(.idle); try? FileManager.default.removeItem(atPath: stopPath) }
@@ -148,7 +164,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch state {
         case .idle: info("TP-Link Wi-Fi: not connected")
         case .scanning: info("Scanning for networks…")
-        case .connecting(let n): info("Connecting to \(n)…")
+        case .connecting(let n): info(log().contains("[app] connection dropped") ? "Reconnecting to \(n)…" : "Connecting to \(n)…")
+            menu.addItem(.separator()); add("Cancel", #selector(disconnect))
         case .stopping: info("Disconnecting…")
         case .connected(let n):
             info("Connected: \(n)")

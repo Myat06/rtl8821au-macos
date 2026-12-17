@@ -71,7 +71,8 @@ static char g_ifn[32] = "";
 static char g_wifi_dev[16] = "";   /* Apple Wi-Fi device (e.g. en0) */
 static int  g_wifi_off = 0;         /* we turned Apple Wi-Fi off */
 static volatile sig_atomic_t g_stop = 0;
-static const char *g_stop_file = NULL;   /* --stop-file: stop cleanly once this file exists (for the Mac app) */
+static const char *g_stop_file = NULL;
+static volatile sig_atomic_t g_lost = 0;  /* AP dropped us: exit code 3 so a caller can reconnect */   /* --stop-file: stop cleanly once this file exists (for the Mac app) */
 
 /* Set/remove DNS for the bridge (macOS does not automatically use utun
  * interfaces as a DNS source -- without this only IP-based traffic works,
@@ -368,6 +369,10 @@ static void on_frame(const uint8_t *f, uint32_t len, void *v) {
             uint16_t reason = f[24] | (f[25] << 8);
             fprintf(stderr, "[link] AP %s us (reason=%u) -- the AP ended the connection, not us.\n",
                     (fc0 & 0xFC) == 0xC0 ? "deauthenticated" : "disassociated", reason);
+            /* Addressed to us (or broadcast): the association is gone and unicast RX stops,
+             * so stop cleanly instead of staying up with a dead link. */
+            static const uint8_t bcast[6] = {0xff,0xff,0xff,0xff,0xff,0xff};
+            if (memcmp(f+4, K.sa, 6) == 0 || memcmp(f+4, bcast, 6) == 0) { g_lost = 1; g_stop = 1; }
         }
         return;
     }
@@ -836,6 +841,7 @@ done:
     if (claimed) libusb_release_interface(h,0);
     if (h) libusb_close(h);
     libusb_exit(ctx);
+    if (g_lost) { printf("\nConnection lost (dropped by the network), routing restored.\n"); return 3; }
     if (g_stop) printf("\nStopped, routing restored.\n");
     return rc;
 }
