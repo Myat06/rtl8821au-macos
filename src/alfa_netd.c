@@ -92,10 +92,18 @@ static void set_dns(const char *ifn, const uint8_t dns[4]) {
     char ip[16]; snprintf(ip, sizeof(ip), "%u.%u.%u.%u", dns[0], dns[1], dns[2], dns[3]);
     fprintf(p, "d.add ServerAddresses * %s%s%s\n", ip,
             strcmp(ip, "1.1.1.1") ? " 1.1.1.1" : "", strcmp(ip, "8.8.8.8") ? " 8.8.8.8" : "");
-    /* Empty match domain = matches every name, so this resolver is tried before the
-     * other interfaces' (e.g. a USB LAN's) instead of after their timeouts. */
-    fprintf(p, "d.add SupplementalMatchDomains * \"\"\n");
     fprintf(p, "set State:/Network/Service/%s/DNS\n", ifn);
+    /* Publish the tunnel as the primary network service (as VPN clients do). Without an
+     * IPv4 entry macOS reports "no network" when no other interface is up, and
+     * getaddrinfo (curl, git, browsers) refuses every lookup although the link works.
+     * Primary also makes this DNS the default resolver ahead of e.g. a USB LAN's. */
+    fprintf(p, "d.init\n");
+    fprintf(p, "d.add Addresses * %u.%u.%u.%u\n", g_our_ip[0], g_our_ip[1], g_our_ip[2], g_our_ip[3]);
+    fprintf(p, "d.add DestAddresses * %u.%u.%u.%u\n", g_gw_ip[0], g_gw_ip[1], g_gw_ip[2], g_gw_ip[3]);
+    fprintf(p, "d.add Router %u.%u.%u.%u\n", g_gw_ip[0], g_gw_ip[1], g_gw_ip[2], g_gw_ip[3]);
+    fprintf(p, "d.add InterfaceName %s\n", ifn);
+    fprintf(p, "d.add OverridePrimary # 1\n");
+    fprintf(p, "set State:/Network/Service/%s/IPv4\n", ifn);
     fprintf(p, "quit\n");
     pclose(p);
 }
@@ -106,6 +114,7 @@ static void unset_dns(const char *ifn) {
     if (!p) return;
     fprintf(p, "open\n");
     fprintf(p, "remove State:/Network/Service/%s/DNS\n", ifn);
+    fprintf(p, "remove State:/Network/Service/%s/IPv4\n", ifn);
     fprintf(p, "quit\n");
     pclose(p);
 }

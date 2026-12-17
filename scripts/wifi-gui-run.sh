@@ -15,7 +15,7 @@ case "$1" in
   --force-stop)
     pkill -f '/tplink-wifi/wifi-gui-run.sh [^-]'; pkill -INT -x alfa-netd; sleep 4; pkill -9 -x alfa-netd
     route -n delete -net 0.0.0.0/1 >/dev/null 2>&1; route -n delete -net 128.0.0.0/1 >/dev/null 2>&1
-    for u in $(ifconfig -l); do case $u in utun*) printf 'open\nremove State:/Network/Service/%s/DNS\nquit\n' "$u" | scutil;; esac; done
+    for u in $(ifconfig -l); do case $u in utun*) printf 'open\nremove State:/Network/Service/%s/DNS\nremove State:/Network/Service/%s/IPv4\nquit\n' "$u" "$u" | scutil;; esac; done
     networksetup -setairportpower en0 on; rm -f "$STOP" "$RECON"; exit 0 ;;
   ''|-*) echo "usage: $0 <ssid> (passphrase on stdin)" >&2; exit 2 ;;
 esac
