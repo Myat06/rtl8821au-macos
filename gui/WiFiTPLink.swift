@@ -250,8 +250,10 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // macOS keeps a root process from running files in the user's folders, so the daemon is
         // installed root-owned in /usr/local/libexec/tplink-wifi first, then started from there.
         let files = ["alfa-netd", "libusb-1.0.0.dylib", "wifi-gui-run.sh"].map { shq(stage + "/" + $0) }.joined(separator: " ")
-        let cmd = "install -d -o root -g wheel -m 755 \(libDir) && install -o root -g wheel -m 755 \(files) \(libDir)/ && rm -rf \(shq(stage)) && "
-            + "\(libDir)/wifi-gui-run.sh \(shq(a)) \(shq(pskPath)) \(shq(stopPath)) > \(shq(logPath)) 2>&1 &"
+        // The whole job is backgrounded with every stream redirected: otherwise `do shell script`
+        // waits for it to end and the app freezes for the whole session.
+        let cmd = "{ install -d -o root -g wheel -m 755 \(libDir) && install -o root -g wheel -m 755 \(files) \(libDir)/ && rm -rf \(shq(stage)) && "
+            + "\(libDir)/wifi-gui-run.sh \(shq(a)) \(shq(pskPath)) \(shq(stopPath)); } > \(shq(logPath)) 2>&1 < /dev/null &"
         set(.connecting(name))
         if !runAsAdmin(cmd) { unlink(pskPath); try? FileManager.default.removeItem(atPath: stage); set(.idle) }
     }
@@ -264,7 +266,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Last resort if the daemon did not stop on its own: stop it as root and undo what it set up.
     func forceStop() {
         let utun = logValue("utun: ", "\n") ?? "utun6"
-        let ok = runAsAdmin("pkill -INT -x alfa-netd; sleep 4; pkill -9 -x alfa-netd; route -n delete -net 0.0.0.0/1; route -n delete -net 128.0.0.0/1; "
+        let ok = runAsAdmin("pkill -f tplink-wifi/wifi-gui-run.sh; pkill -INT -x alfa-netd; sleep 4; pkill -9 -x alfa-netd; route -n delete -net 0.0.0.0/1; route -n delete -net 128.0.0.0/1; "
             + "printf 'open\\nremove State:/Network/Service/\(utun)/DNS\\nquit\\n' | scutil; networksetup -setairportpower en0 on; rm -f \(shq(stopPath)); true")
         if !ok { set(.idle); alert("Could not stop the connection", "Run in Terminal: sudo pkill -9 -x alfa-netd; networksetup -setairportpower en0 on") }
     }
