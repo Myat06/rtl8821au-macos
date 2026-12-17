@@ -830,6 +830,13 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "[link] lost: dropped by the AP, no unicast for %ld s\n", (long)(last - uni_t));
                 g_lost = 1; g_stop = 1;
             }
+            /* AP gone (switched off, out of range): no beacon from it for 15 s. */
+            static long bcn_last = -1; static time_t bcn_t = 0;
+            if (c_beacon_seen != bcn_last) { bcn_last = c_beacon_seen; bcn_t = last; }
+            else if (last - bcn_t >= 15) {
+                fprintf(stderr, "[link] lost: no beacon from the AP for %ld s\n", (long)(last - bcn_t));
+                g_lost = 1; g_stop = 1;
+            }
             /* Keepalive / wake: a null-data frame with PM=0 tells the AP we are
              * awake. If the TIM says it buffers for us, this makes it flush. */
             if (c_tx == last_tx_count || g_tim_set) {
