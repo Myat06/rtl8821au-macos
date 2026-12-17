@@ -10,6 +10,8 @@ let logPath = "/tmp/wifi-tplink.log"
 let stopPath = "/tmp/wifi-tplink.stop"
 let reconnectPath = "/tmp/wifi-tplink.reconnect"   // the daemon reconnects once this exists
 let libDir = "/usr/local/libexec/tplink-wifi"
+let helper = libDir + "/wifi-gui-run.sh"
+let installFiles = ["alfa-netd", "libusb-1.0.0.dylib", "wifi-gui-run.sh"]
 
 struct Network { let name: String; let signal: Int; let channels: String }
 enum State { case idle, scanning, connecting(String), connected(String), stopping }
@@ -88,6 +90,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var since: Date?
     var stopAsked: Date?
     var connectStarted = Date()
+    var lastNet = ""
+    var internet: String?   // result of the check after connecting; nil = not checked yet
 
     func applicationDidFinishLaunching(_ n: Notification) {
         let menu = NSMenu(); menu.delegate = self; item.menu = menu
@@ -150,19 +154,59 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return up.lowerBound > drop.lowerBound
     }
 
+    /// Turns the daemon's log into a message a person can act on.
+    func explainFailure(_ n: String, _ l: String) {
+        let has = { (k: String) in l.contains(k) }
+        if has("a password is required") {
+            alert("Setup needed", "Choose the network again; the app will ask for your Mac password once to finish setup.")
+        } else if has("No device.") {
+            alert("TP-Link adapter not found", "Plug the TP-Link adapter in (or re-plug it) and try again.")
+        } else if has(" not found (2.4GHz") {
+            alert("\"\(n)\" not found", "The network did not answer on 2.4 GHz. It may be out of range, 5 GHz only, or the name may be different (names are case-sensitive).")
+        } else if has("[wpa] no msg3") {
+            NSApp.activate(ignoringOtherApps: true)
+            let a = NSAlert(); a.messageText = "Wrong password for \"\(n)\"?"
+            a.informativeText = "The network did not accept the saved password."
+            a.addButton(withTitle: "Change Password…"); a.addButton(withTitle: "Cancel")
+            if a.runModal() == .alertFirstButtonReturn, askPassword(n) { connect(n) }
+        } else if has("[wpa] Auth failed") || has("[wpa] Assoc failed") {
+            alert("\"\(n)\" refused the connection", "The router did not let this adapter join. It may need WPA3 or a login (Enterprise), block new devices, or be busy. Try again, or try another network.")
+        } else if has("No DHCP") {
+            alert("Joined \"\(n)\" but got no IP address", "The network did not give this Mac an address. Try again in a minute; if it keeps happening, the network may limit devices.")
+        } else {
+            let last = l.split(separator: "\n").filter { !$0.hasPrefix("[stat]") }.suffix(4).joined(separator: "\n")
+            alert("Could not connect to \(n)", last.isEmpty ? "The connection did not start." : last)
+        }
+    }
+
+    /// After connecting: is there real internet, or only a link (bad DNS, login page)?
+    func checkInternet() {
+        DispatchQueue.global().async {
+            let (rc, out) = run("/usr/bin/curl", ["-s", "-m", "10", "http://captive.apple.com/hotspot-detect.html"])
+            let r = rc == 0 && out.contains("Success") ? "Internet: OK"
+                  : rc == 0 ? "Internet: the network wants a login page — open Safari"
+                  : "Internet: not reachable (connected to Wi-Fi only)"
+            DispatchQueue.main.async { self.internet = r }
+        }
+    }
+
     func tick() {
         switch state {
         case .connecting(let n):
             let l = log()
-            if upAfterLastDrop(l) { since = Date(); set(.connected(n)) }
+            if upAfterLastDrop(l) { since = Date(); set(.connected(n)); checkInternet() }
             else if !daemonRunning() && Date().timeIntervalSince(connectStarted) > 8 {
-                set(.idle)
-                let last = l.split(separator: "\n").suffix(4).joined(separator: "\n")
-                alert("Could not connect to \(n)", last.isEmpty ? "The connection did not start." : last)
+                set(.idle); explainFailure(n, l)
             }
         case .connected(let n):
             if !upAfterLastDrop(log()) && daemonRunning() { set(.connecting(n)); return }   // helper is reconnecting
-            if !daemonRunning() { set(.idle); alert("Disconnected from \(n)", "The connection ended (the network may have dropped it).") }
+            if !daemonRunning() {
+                set(.idle)
+                let l = log()
+                alert("Disconnected from \(n)", l.contains("[app] connection dropped")
+                      ? "The network kept dropping the connection and reconnecting did not work (5 tries). Move closer to the router, or try again later."
+                      : "The connection ended (the network may have dropped it).")
+            }
         case .stopping:
             if !daemonRunning() { set(.idle); try? FileManager.default.removeItem(atPath: stopPath) }
             else if let t = stopAsked, Date().timeIntervalSince(t) > 15 { stopAsked = nil; forceStop() }
@@ -192,6 +236,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let v = { (k: String) in st.range(of: k + "=").map { String(st[$0.upperBound...].prefix { $0.isNumber }) } ?? "?" }
                 info("Packets sent \(v("utun_out")) · received \(v("rx_ip"))")
             }
+            info(internet ?? "Internet: checking…")
             menu.addItem(.separator())
             add("Reconnect", #selector(reconnectNow))
             add("Disconnect", #selector(disconnect))
@@ -210,6 +255,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add("Change Password…", #selector(changePassword))
         }
         menu.addItem(.separator())
+        add("Show Log", #selector(showLog))
         let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
         login.target = self; login.state = SMAppService.mainApp.status == .enabled ? .on : .off; menu.addItem(login)
         info("2.4 GHz WPA2 networks only")
@@ -219,6 +265,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: actions
 
     @objc func scanAgain() { scan() }
+
+    @objc func showLog() { NSWorkspace.shared.open(URL(fileURLWithPath: logPath)) }
 
     @objc func toggleLogin() {
         do {
@@ -262,29 +310,50 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let (rc, pw) = run("/usr/bin/security", ["find-generic-password", "-s", svc, "-a", a, "-w"])
         guard rc == 0 else { alert("Could not read the saved password", pw); return }
         let psk = String(pw.dropLast(pw.hasSuffix("\n") ? 1 : 0))
-
-        // private temp files: the passphrase file (deleted by the helper after start) and a staging copy
-        let pskPath = "/tmp/wifipsk.\(UUID().uuidString)"
-        let fd = open(pskPath, O_CREAT | O_EXCL | O_WRONLY, 0o600)
-        guard fd >= 0 else { alert("Could not prepare the connection", "temp file"); return }
-        _ = (psk + "\n").withCString { write(fd, $0, strlen($0)) }; close(fd)
-        let stage = NSTemporaryDirectory() + "tplink-stage-" + UUID().uuidString
-        do {
-            try FileManager.default.createDirectory(atPath: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-            for f in ["alfa-netd", "libusb-1.0.0.dylib", "wifi-gui-run.sh"] { try FileManager.default.copyItem(atPath: res + "/" + f, toPath: stage + "/" + f) }
-        } catch { unlink(pskPath); alert("Could not prepare the connection", "\(error)"); return }
+        guard ensureInstalled() else { return }
 
         try? FileManager.default.removeItem(atPath: stopPath)
         FileManager.default.createFile(atPath: logPath, contents: nil)
-        // macOS keeps a root process from running files in the user's folders, so the daemon is
-        // installed root-owned in /usr/local/libexec/tplink-wifi first, then started from there.
-        let files = ["alfa-netd", "libusb-1.0.0.dylib", "wifi-gui-run.sh"].map { shq(stage + "/" + $0) }.joined(separator: " ")
-        // The whole job is backgrounded with every stream redirected: otherwise `do shell script`
-        // waits for it to end and the app freezes for the whole session.
-        let cmd = "{ install -d -o root -g wheel -m 755 \(libDir) && install -o root -g wheel -m 755 \(files) \(libDir)/ && rm -rf \(shq(stage)) && "
-            + "\(libDir)/wifi-gui-run.sh \(shq(a)) \(shq(pskPath)) \(shq(stopPath)) \(shq(reconnectPath)); } > \(shq(logPath)) 2>&1 < /dev/null &"
-        set(.connecting(name)); connectStarted = Date()
-        if !runAsAdmin(cmd) { unlink(pskPath); try? FileManager.default.removeItem(atPath: stage); set(.idle) }
+        guard let logFH = FileHandle(forWritingAtPath: logPath) else { alert("Could not open the log", logPath); return }
+        // The passphrase goes through a pipe, never a file or a command line. Not waited for:
+        // the helper runs for the whole session and outlives the app if it quits.
+        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/sudo")
+        p.arguments = ["-n", helper, a]
+        let inp = Pipe(); p.standardInput = inp; p.standardOutput = logFH; p.standardError = logFH
+        do { try p.run() } catch { alert("Could not start the connection", "\(error)"); return }
+        inp.fileHandleForWriting.write((psk + "\n").data(using: .utf8)!); try? inp.fileHandleForWriting.close()
+        set(.connecting(name)); connectStarted = Date(); lastNet = name; internet = nil
+    }
+
+    /// The root helper is installed, matches this app's copy, and sudo runs it without a password.
+    func helperReady() -> Bool {
+        for f in installFiles where !FileManager.default.contentsEqual(atPath: res + "/" + f, andPath: libDir + "/" + f) { return false }
+        return run("/usr/bin/sudo", ["-n", helper, "--check"]).0 == 0
+    }
+
+    /// One admin prompt: install the daemon root-owned in /usr/local/libexec/tplink-wifi (macOS
+    /// keeps a root process from running files in the user's folders) and allow this user to
+    /// run only its helper through sudo without a password. Asked again only after an update.
+    func ensureInstalled() -> Bool {
+        if helperReady() { return true }
+        let user = NSUserName()
+        guard user.range(of: "^[A-Za-z0-9_.-]+$", options: .regularExpression) != nil else { alert("Unsupported user name", user); return false }
+        let stage = NSTemporaryDirectory() + "tplink-stage-" + UUID().uuidString
+        do {
+            try FileManager.default.createDirectory(atPath: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            for f in installFiles { try FileManager.default.copyItem(atPath: res + "/" + f, toPath: stage + "/" + f) }
+        } catch { alert("Could not prepare the install", "\(error)"); return false }
+        defer { try? FileManager.default.removeItem(atPath: stage) }
+        let files = installFiles.map { shq(stage + "/" + $0) }.joined(separator: " ")
+        let rule = "\(user) ALL=(root) NOPASSWD: \(helper)"
+        let cmd = "install -d -o root -g wheel -m 755 \(libDir) && install -o root -g wheel -m 755 \(files) \(libDir)/ && "
+            + "printf '%s\\n' \(shq(rule)) > /etc/sudoers.d/tplink-wifi.new && chmod 440 /etc/sudoers.d/tplink-wifi.new && "
+            + "visudo -cf /etc/sudoers.d/tplink-wifi.new && mv /etc/sudoers.d/tplink-wifi.new /etc/sudoers.d/tplink-wifi"
+        NSApp.activate(ignoringOtherApps: true)
+        guard runAsAdmin(cmd) else { return false }   // cancelled or failed
+        if helperReady() { return true }
+        alert("Setup did not finish", "The helper was installed but sudo still asks for a password. Check /etc/sudoers.d/tplink-wifi.")
+        return false
     }
 
     @objc func reconnectNow() { requestReconnect() }
@@ -296,10 +365,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Last resort if the daemon did not stop on its own: stop it as root and undo what it set up.
     func forceStop() {
-        let utun = logValue("utun: ", "\n") ?? "utun6"
-        let ok = runAsAdmin("pkill -f tplink-wifi/wifi-gui-run.sh; pkill -INT -x alfa-netd; sleep 4; pkill -9 -x alfa-netd; route -n delete -net 0.0.0.0/1; route -n delete -net 128.0.0.0/1; "
-            + "printf 'open\\nremove State:/Network/Service/\(utun)/DNS\\nquit\\n' | scutil; networksetup -setairportpower en0 on; rm -f \(shq(stopPath)); true")
-        if !ok { set(.idle); alert("Could not stop the connection", "Run in Terminal: sudo pkill -9 -x alfa-netd; networksetup -setairportpower en0 on") }
+        DispatchQueue.global().async {
+            let ok = run("/usr/bin/sudo", ["-n", helper, "--force-stop"]).0 == 0
+            DispatchQueue.main.async {
+                if !ok { self.set(.idle); self.alert("Could not stop the connection", "Run in Terminal: sudo pkill -9 -x alfa-netd; networksetup -setairportpower en0 on") }
+            }
+        }
     }
 
     // MARK: dialogs

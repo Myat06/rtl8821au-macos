@@ -9,7 +9,7 @@ fi
 osascript -e 'tell application id "local.wifi-tplink" to quit' 2>/dev/null
 sleep 1
 rm -rf "$APP" "$HOME/Desktop/Wi-Fi TP-Link"
-sudo rm -rf /usr/local/libexec/tplink-wifi
+sudo rm -rf /usr/local/libexec/tplink-wifi /etc/sudoers.d/tplink-wifi
 rm -f /tmp/wifi-tplink.log /tmp/wifi-tplink.stop /tmp/wifi-tplink.reconnect
 printf "Also delete the Wi-Fi passwords saved for the adapter? [y/N] "; read -r a
 if [ "$a" = y ] || [ "$a" = Y ]; then

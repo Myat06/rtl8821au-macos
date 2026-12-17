@@ -134,9 +134,18 @@ Open at Login.
   sleep without a working link, the app reconnects on its own (up to 5 tries).
 - Packet loss is noticeable (about 25-50% of pings in tests), so pages can load
   slowly at times.
-- On connect the app installs the daemon root-owned in
+- The first connect (and the first after an app update) asks for your Mac
+  password once: the app installs the daemon root-owned in
   `/usr/local/libexec/tplink-wifi` (macOS does not let a root process run files
-  from your Documents or Desktop).
+  from your Documents or Desktop) and adds `/etc/sudoers.d/tplink-wifi`, which
+  lets your account run only that folder's `wifi-gui-run.sh` as root without a
+  password. Any program running as you can therefore connect or disconnect the
+  adapter; the helper takes only a network name (passphrase on stdin) and no
+  file paths. `uninstall-app.sh` removes the rule.
+- If a connection fails the app says why (adapter missing, network not found,
+  wrong password with a Change Password button, refused, no IP address), and
+  after connecting the menu shows whether there is internet or a login page.
+  "Show Log" opens the full log.
 
 Remove everything (asks before deleting saved passwords):
 

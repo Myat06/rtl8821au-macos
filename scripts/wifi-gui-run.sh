@@ -1,13 +1,28 @@
 #!/bin/sh
-# Root helper for the Mac app: run alfa-netd with the passphrase from a temp file and
-# reconnect when the connection drops (exit code 3: dropped by the AP, or a reconnect the
-# app asked for after sleep) or fails after it had been up a while (e.g. USB reset on wake).
-# Gives up after 5 failed attempts in a row. The daemon stops itself (restoring routing
-# and Apple Wi-Fi) once STOP exists. Installed in /usr/local/libexec/tplink-wifi by the app.
-#   wifi-gui-run.sh <ssid> <psk-file> <stop-file> [reconnect-file]
-SSID=$1 STOP=$3 RECON=${4:-/tmp/wifi-tplink.reconnect}
+# Root helper for the Mac app, installed root-owned in /usr/local/libexec/tplink-wifi.
+# The app may run it through sudo without a password (/etc/sudoers.d/tplink-wifi), so it
+# takes no file paths: only the network name, with the passphrase on stdin.
+#   wifi-gui-run.sh <ssid>       connect; reconnects when the link drops (alfa-netd exit
+#                                code 3) or fails after being up > 60 s; 5 tries in a row max
+#   wifi-gui-run.sh --check      exit 0 (lets the app test that sudo needs no password)
+#   wifi-gui-run.sh --force-stop stop alfa-netd and undo its routing, DNS and Wi-Fi changes
+PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH
+STOP=/tmp/wifi-tplink.stop RECON=/tmp/wifi-tplink.reconnect
 cd "$(dirname "$0")" || exit 1
-KEY=$(cat "$2"); rm -f "$2"     # kept only in this root shell; printf is a builtin, so never on a command line
+
+case "$1" in
+  --check) exit 0 ;;
+  --force-stop)
+    pkill -f '/tplink-wifi/wifi-gui-run.sh [^-]'; pkill -INT -x alfa-netd; sleep 4; pkill -9 -x alfa-netd
+    route -n delete -net 0.0.0.0/1 >/dev/null 2>&1; route -n delete -net 128.0.0.0/1 >/dev/null 2>&1
+    for u in $(ifconfig -l); do case $u in utun*) printf 'open\nremove State:/Network/Service/%s/DNS\nquit\n' "$u" | scutil;; esac; done
+    networksetup -setairportpower en0 on; rm -f "$STOP" "$RECON"; exit 0 ;;
+  ''|-*) echo "usage: $0 <ssid> (passphrase on stdin)" >&2; exit 2 ;;
+esac
+
+SSID=$1
+IFS= read -r KEY || [ -n "$KEY" ] || { echo "No passphrase on stdin." >&2; exit 2; }
+rm -f "$STOP" "$RECON"
 tries=0
 while [ ! -e "$STOP" ]; do
   rm -f "$RECON"
