@@ -1,0 +1,306 @@
+// Menu bar app for the TP-Link (RTL8821AU) USB Wi-Fi adapter.
+// Scans with the bundled `scan`, connects with the bundled `alfa-netd` (run as root
+// through the macOS admin prompt), shows the connection state in the menu bar.
+// Built by scripts/build-app.sh. Passwords live in the login Keychain (service "alfa-netd").
+import AppKit
+
+let svc = "alfa-netd"
+let logPath = "/tmp/wifi-tplink.log"
+let stopPath = "/tmp/wifi-tplink.stop"
+let libDir = "/usr/local/libexec/tplink-wifi"
+
+struct Network { let name: String; let signal: Int; let channels: String }
+enum State { case idle, scanning, connecting(String), connected(String), stopping }
+
+// MARK: - small helpers
+
+@discardableResult
+func run(_ path: String, _ args: [String], input: String? = nil) -> (Int32, String) {
+    let p = Process(); p.executableURL = URL(fileURLWithPath: path); p.arguments = args
+    let out = Pipe(); p.standardOutput = out; p.standardError = out
+    let inp = Pipe(); if input != nil { p.standardInput = inp }
+    do { try p.run() } catch { return (-1, "\(error)") }
+    if let s = input { inp.fileHandleForWriting.write(s.data(using: .utf8)!); try? inp.fileHandleForWriting.close() }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+}
+
+func shq(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+func secq(_ s: String) -> String {   // quoting for `security -i`
+    "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+}
+
+/// Runs a shell command as root through the standard macOS admin prompt. Main thread only.
+func runAsAdmin(_ cmd: String) -> Bool {
+    let esc = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    var err: NSDictionary?
+    NSAppleScript(source: "do shell script \"\(esc)\" with administrator privileges")?.executeAndReturnError(&err)
+    return err == nil
+}
+
+func daemonRunning() -> Bool { run("/usr/bin/pgrep", ["-x", "alfa-netd"]).0 == 0 }
+
+/// Keychain account for a network: names with a trailing space (iPhone hotspots) are
+/// shown without it by the scan, so try both.
+func keychainAccount(_ name: String) -> String? {
+    for a in [name, name + " "] where run("/usr/bin/security", ["find-generic-password", "-s", svc, "-a", a]).0 == 0 { return a }
+    return nil
+}
+
+func savePassword(_ name: String, _ pw: String) -> Bool {
+    // via stdin, so the password is never on a command line
+    run("/usr/bin/security", ["-i"], input: "add-generic-password -U -s \(svc) -a \(secq(name)) -w \(secq(pw))\n").0 == 0
+        && keychainAccount(name) != nil
+}
+
+/// Parses `scan --no-color`: 2.4 GHz password-protected networks only (what the adapter can join).
+func parseScan(_ text: String) -> [Network] {
+    var go = false, nets: [Network] = []
+    for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+        if line.hasPrefix("SSID ") { go = true; continue }
+        let b = Array(line.utf8)
+        guard go, b.count > 40 else { continue }
+        let name = String(decoding: b[0..<32], as: UTF8.self).replacingOccurrences(of: " +$", with: "", options: .regularExpression)
+        let f = String(decoding: b[33...], as: UTF8.self).split(separator: " ").map(String.init)
+        guard f.count >= 4, !name.isEmpty, name != "<hidden>", f[3] == "WPA/WEP", let sig = Int(f[0]) else { continue }
+        let has24 = f[1].split(separator: ",").contains { Int($0).map { (1...13).contains($0) } ?? false }
+        if has24 { nets.append(Network(name: name, signal: sig, channels: f[1])) }
+    }
+    return nets
+}
+
+// MARK: - app
+
+final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    let res = Bundle.main.resourcePath!
+    var state = State.idle
+    var networks: [Network] = []
+    var scanError: String?
+    var since: Date?
+    var stopAsked: Date?
+
+    func applicationDidFinishLaunching(_ n: Notification) {
+        let menu = NSMenu(); menu.delegate = self; item.menu = menu
+        if daemonRunning() { state = .connected(logValue("Found: \"", "\"") ?? "network"); since = Date() }
+        updateIcon()
+        Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        if case .idle = state { scan() }
+    }
+
+    func applicationWillTerminate(_ n: Notification) {
+        if daemonRunning() { FileManager.default.createFile(atPath: stopPath, contents: nil) }
+    }
+
+    // MARK: state
+
+    func updateIcon() {
+        let (sym, tip): (String, String)
+        switch state {
+        case .idle: (sym, tip) = ("wifi.slash", "TP-Link Wi-Fi: not connected")
+        case .scanning: (sym, tip) = ("wifi.exclamationmark", "TP-Link Wi-Fi: scanning")
+        case .connecting(let n): (sym, tip) = ("wifi.exclamationmark", "TP-Link Wi-Fi: connecting to \(n)")
+        case .connected(let n): (sym, tip) = ("wifi", "TP-Link Wi-Fi: \(n)")
+        case .stopping: (sym, tip) = ("wifi.exclamationmark", "TP-Link Wi-Fi: disconnecting")
+        }
+        item.button?.image = NSImage(systemSymbolName: sym, accessibilityDescription: tip)
+        item.button?.toolTip = tip
+    }
+
+    func set(_ s: State) { state = s; updateIcon() }
+
+    func log() -> String { (try? String(contentsOfFile: logPath, encoding: .utf8)) ?? "" }
+
+    func logValue(_ prefix: String, _ end: String) -> String? {
+        guard let r = log().range(of: prefix, options: .backwards) else { return nil }
+        let rest = log()[r.upperBound...]
+        return rest.range(of: end).map { String(rest[..<$0.lowerBound]) }
+    }
+
+    func tick() {
+        switch state {
+        case .connecting(let n):
+            let l = log()
+            if l.contains("Bridge running") { since = Date(); set(.connected(n)) }
+            else if !daemonRunning() && !l.isEmpty {
+                set(.idle)
+                let last = l.split(separator: "\n").suffix(4).joined(separator: "\n")
+                alert("Could not connect to \(n)", last.isEmpty ? "The connection did not start." : last)
+            }
+        case .connected(let n):
+            if !daemonRunning() { set(.idle); alert("Disconnected from \(n)", "The connection ended (the network may have dropped it).") }
+        case .stopping:
+            if !daemonRunning() { set(.idle); try? FileManager.default.removeItem(atPath: stopPath) }
+            else if let t = stopAsked, Date().timeIntervalSince(t) > 15 { stopAsked = nil; forceStop() }
+        default: break
+        }
+    }
+
+    // MARK: menu
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        func info(_ s: String) { let i = NSMenuItem(title: s, action: nil, keyEquivalent: ""); i.isEnabled = false; menu.addItem(i) }
+        func add(_ s: String, _ a: Selector, _ obj: Any? = nil) {
+            let i = NSMenuItem(title: s, action: a, keyEquivalent: ""); i.target = self; i.representedObject = obj; menu.addItem(i)
+        }
+        switch state {
+        case .idle: info("TP-Link Wi-Fi: not connected")
+        case .scanning: info("Scanning for networks…")
+        case .connecting(let n): info("Connecting to \(n)…")
+        case .stopping: info("Disconnecting…")
+        case .connected(let n):
+            info("Connected: \(n)")
+            if let ip = logValue("ACK: IP ", " ") { info("IP address: \(ip)") }
+            if let t = since { info("Connected for \(Int(Date().timeIntervalSince(t)) / 60) min") }
+            if let st = log().split(separator: "\n").last(where: { $0.hasPrefix("[stat]") }) {
+                let v = { (k: String) in st.range(of: k + "=").map { String(st[$0.upperBound...].prefix { $0.isNumber }) } ?? "?" }
+                info("Packets sent \(v("utun_out")) · received \(v("rx_ip"))")
+            }
+            menu.addItem(.separator())
+            add("Disconnect", #selector(disconnect))
+        }
+        if case .idle = state {
+            menu.addItem(.separator())
+            if let e = scanError { info(e) }
+            else if networks.isEmpty { info("No networks found yet") }
+            for n in networks {
+                let saved = keychainAccount(n.name) != nil
+                add("\(n.name)   \(n.signal) dBm\(saved ? "" : "  (needs password)")", #selector(connectItem(_:)), n.name)
+            }
+            add("Other Network…", #selector(otherNetwork))
+            add("Scan Again", #selector(scanAgain))
+            menu.addItem(.separator())
+            add("Change Password…", #selector(changePassword))
+        }
+        menu.addItem(.separator())
+        info("2.4 GHz WPA2 networks only")
+        let q = NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"); menu.addItem(q)
+    }
+
+    // MARK: actions
+
+    @objc func scanAgain() { scan() }
+
+    func scan() {
+        set(.scanning); scanError = nil
+        let scanBin = res + "/scan"
+        DispatchQueue.global().async {
+            let (_, out) = run(scanBin, ["--no-color"])
+            let nets = parseScan(out)
+            DispatchQueue.main.async {
+                self.networks = nets
+                if out.contains("No supported adapter") { self.scanError = "Adapter not found: plug in the TP-Link" }
+                self.set(.idle)
+            }
+        }
+    }
+
+    @objc func connectItem(_ sender: NSMenuItem) { if let n = sender.representedObject as? String { connect(n) } }
+
+    @objc func otherNetwork() {
+        guard let n = askText("Network name", "Type the exact network name (2.4 GHz, WPA2 with a password).") else { return }
+        connect(n)
+    }
+
+    @objc func changePassword() {
+        guard let n = askText("Change password", "Network name:", networks.first?.name ?? "") else { return }
+        _ = askPassword(n)
+    }
+
+    func connect(_ name: String) {
+        var acct = keychainAccount(name)
+        if acct == nil { guard askPassword(name) else { return }; acct = keychainAccount(name) }
+        guard let a = acct else { return }
+        let (rc, pw) = run("/usr/bin/security", ["find-generic-password", "-s", svc, "-a", a, "-w"])
+        guard rc == 0 else { alert("Could not read the saved password", pw); return }
+        let psk = String(pw.dropLast(pw.hasSuffix("\n") ? 1 : 0))
+
+        // private temp files: the passphrase file (deleted by the helper after start) and a staging copy
+        let pskPath = "/tmp/wifipsk.\(UUID().uuidString)"
+        let fd = open(pskPath, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+        guard fd >= 0 else { alert("Could not prepare the connection", "temp file"); return }
+        _ = (psk + "\n").withCString { write(fd, $0, strlen($0)) }; close(fd)
+        let stage = NSTemporaryDirectory() + "tplink-stage-" + UUID().uuidString
+        do {
+            try FileManager.default.createDirectory(atPath: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            for f in ["alfa-netd", "libusb-1.0.0.dylib", "wifi-gui-run.sh"] { try FileManager.default.copyItem(atPath: res + "/" + f, toPath: stage + "/" + f) }
+        } catch { unlink(pskPath); alert("Could not prepare the connection", "\(error)"); return }
+
+        try? FileManager.default.removeItem(atPath: stopPath)
+        FileManager.default.createFile(atPath: logPath, contents: nil)
+        // macOS keeps a root process from running files in the user's folders, so the daemon is
+        // installed root-owned in /usr/local/libexec/tplink-wifi first, then started from there.
+        let files = ["alfa-netd", "libusb-1.0.0.dylib", "wifi-gui-run.sh"].map { shq(stage + "/" + $0) }.joined(separator: " ")
+        let cmd = "install -d -o root -g wheel -m 755 \(libDir) && install -o root -g wheel -m 755 \(files) \(libDir)/ && rm -rf \(shq(stage)) && "
+            + "\(libDir)/wifi-gui-run.sh \(shq(a)) \(shq(pskPath)) \(shq(stopPath)) > \(shq(logPath)) 2>&1 &"
+        set(.connecting(name))
+        if !runAsAdmin(cmd) { unlink(pskPath); try? FileManager.default.removeItem(atPath: stage); set(.idle) }
+    }
+
+    @objc func disconnect() {
+        set(.stopping); stopAsked = Date()
+        FileManager.default.createFile(atPath: stopPath, contents: nil)   // the daemon stops itself and restores routing
+    }
+
+    /// Last resort if the daemon did not stop on its own: stop it as root and undo what it set up.
+    func forceStop() {
+        let utun = logValue("utun: ", "\n") ?? "utun6"
+        let ok = runAsAdmin("pkill -INT -x alfa-netd; sleep 4; pkill -9 -x alfa-netd; route -n delete -net 0.0.0.0/1; route -n delete -net 128.0.0.0/1; "
+            + "printf 'open\\nremove State:/Network/Service/\(utun)/DNS\\nquit\\n' | scutil; networksetup -setairportpower en0 on; rm -f \(shq(stopPath)); true")
+        if !ok { set(.idle); alert("Could not stop the connection", "Run in Terminal: sudo pkill -9 -x alfa-netd; networksetup -setairportpower en0 on") }
+    }
+
+    // MARK: dialogs
+
+    func alert(_ title: String, _ text: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert(); a.messageText = title; a.informativeText = text; a.runModal()
+    }
+
+    func askText(_ title: String, _ text: String, _ initial: String = "") -> String? {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert(); a.messageText = title; a.informativeText = text
+        a.addButton(withTitle: "OK"); a.addButton(withTitle: "Cancel")
+        let f = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24)); f.stringValue = initial; a.accessoryView = f
+        a.window.initialFirstResponder = f
+        guard a.runModal() == .alertFirstButtonReturn, !f.stringValue.isEmpty else { return nil }
+        return f.stringValue
+    }
+
+    /// Password dialog with a "Show password" checkbox; saves to the Keychain. Returns true if saved.
+    func askPassword(_ name: String) -> Bool {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert(); a.messageText = "Password for \"\(name)\""
+        a.informativeText = "Saved in your Keychain on this Mac."
+        a.addButton(withTitle: "Save"); a.addButton(withTitle: "Cancel")
+        let hidden = NSSecureTextField(frame: NSRect(x: 0, y: 30, width: 260, height: 24))
+        let shown = NSTextField(frame: hidden.frame); shown.isHidden = true
+        let toggle = NSButton(checkboxWithTitle: "Show password", target: nil, action: nil); toggle.frame = NSRect(x: 0, y: 0, width: 260, height: 22)
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 56)); [hidden, shown, toggle].forEach(box.addSubview)
+        let flip = ToggleTarget(hidden: hidden, shown: shown); toggle.target = flip; toggle.action = #selector(ToggleTarget.flip(_:))
+        a.accessoryView = box; a.window.initialFirstResponder = hidden
+        let answer = withExtendedLifetime(flip) { a.runModal() }   // the checkbox target is weak
+        guard answer == .alertFirstButtonReturn else { return false }
+        let pw = toggle.state == .on ? shown.stringValue : hidden.stringValue
+        guard pw.count >= 8 else { alert("Password too short", "WPA2 passwords have at least 8 characters."); return false }
+        if !savePassword(name, pw) { alert("Could not save the password", ""); return false }
+        return true
+    }
+}
+
+final class ToggleTarget: NSObject {
+    let hidden: NSSecureTextField, shown: NSTextField
+    init(hidden: NSSecureTextField, shown: NSTextField) { self.hidden = hidden; self.shown = shown }
+    @objc func flip(_ b: NSButton) {
+        if b.state == .on { shown.stringValue = hidden.stringValue } else { hidden.stringValue = shown.stringValue }
+        shown.isHidden = b.state != .on; hidden.isHidden = b.state == .on
+    }
+}
+
+let app = NSApplication.shared
+let delegate = App()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)   // menu bar only, no Dock icon
+app.run()
