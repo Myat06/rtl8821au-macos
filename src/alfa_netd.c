@@ -577,6 +577,10 @@ int main(int argc, char **argv) {
 
     /* Signal handlers first so any exit path restores networking. */
     signal(SIGINT, on_signal); signal(SIGTERM, on_signal);
+    /* Started through the macOS admin prompt (the Mac app), INT/TERM arrived blocked and
+     * the daemon could not be stopped; make sure they can be delivered. */
+    { sigset_t ss; sigemptyset(&ss); sigaddset(&ss, SIGINT); sigaddset(&ss, SIGTERM);
+      sigprocmask(SIG_UNBLOCK, &ss, NULL); }
 
     /* With --default our adapter must be the ONLY radio on the AP: two radios on
      * the same AP/channel starve our unicast RX (dhcp_frames=0, uni_seen=0).

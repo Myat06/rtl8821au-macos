@@ -77,7 +77,7 @@ on run
 			if my stopBridge() then
 				display notification "Disconnected, Mac Wi-Fi restored." with title ttl
 			else
-				display alert "Could not stop the bridge" message "Run in Terminal: sudo pkill -INT -x alfa-netd" as critical
+				display alert "Could not stop the bridge" message "Run in Terminal: sudo pkill -9 -x alfa-netd; networksetup -setairportpower en0 on" as critical
 			end if
 		end if
 		return
@@ -168,6 +168,6 @@ on run
 	if my stopBridge() then
 		display notification "Disconnected, Mac Wi-Fi restored." with title ttl
 	else
-		display alert "Could not stop the bridge" message "Run in Terminal: sudo pkill -INT -x alfa-netd" as critical
+		display alert "Could not stop the bridge" message "Run in Terminal: sudo pkill -9 -x alfa-netd; networksetup -setairportpower en0 on" as critical
 	end if
 end run
