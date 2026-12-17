@@ -122,10 +122,14 @@ on run
 	
 	do shell script "rm -f " & quoted form of stopFile & "; : > " & quoted form of logFile
 	display notification "Connecting to " & ssid & " ..." with title ttl
+	-- macOS blocks a root helper from running files in ~/Documents, so the daemon and
+	-- helper are copied to a root-owned folder (same prompt as starting the bridge).
+	set stage to my sh("d=$(mktemp -d /tmp/tplink-stage.XXXXXX) && cp alfa-netd scripts/wifi-gui-run.sh \"$d\"/ && echo \"$d\"")
+	set lib to "/usr/local/libexec/tplink-wifi"
 	try
-		do shell script quoted form of (proj & "/scripts/wifi-gui-run.sh") & " " & quoted form of acct & " " & quoted form of pskFile & " " & quoted form of stopFile & " > " & quoted form of logFile & " 2>&1 &" with administrator privileges
+		do shell script "install -d -o root -g wheel -m 755 " & lib & " && install -o root -g wheel -m 755 " & quoted form of stage & "/alfa-netd " & quoted form of stage & "/wifi-gui-run.sh " & lib & "/ && rm -rf " & quoted form of stage & " && " & lib & "/wifi-gui-run.sh " & quoted form of acct & " " & quoted form of pskFile & " " & quoted form of stopFile & " > " & quoted form of logFile & " 2>&1 &" with administrator privileges
 	on error
-		do shell script "rm -f " & quoted form of pskFile
+		do shell script "rm -rf " & quoted form of pskFile & " " & quoted form of stage
 		return
 	end try
 	
