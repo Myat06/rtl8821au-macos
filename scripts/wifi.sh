@@ -26,8 +26,10 @@ fi
 echo; printf "Number to connect, or m to type a name: "; read -r pick
 if [ "$pick" = m ]; then
   printf "Exact network name (keep any trailing space): "; IFS= read -r ssid
-else
+elif [[ "$pick" =~ ^[0-9]+$ ]]; then
   ssid=$(echo "$list" | awk -F'\t' -v n="$pick" 'NR == n { print $3 }')
+else
+  ssid=$pick   # a name typed instead of a number
 fi
 [ -n "$ssid" ] || { echo "No network chosen."; exit 1; }
 
