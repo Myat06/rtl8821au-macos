@@ -1,6 +1,6 @@
 -- Mac app: scan, pick a network, connect through the USB adapter, Stop to disconnect.
--- Built by scripts/build-app.sh (fills in __PROJECT__). Passwords are never typed here:
--- save each once in Terminal (security add-generic-password -s alfa-netd -a "<name>" -w).
+-- Built by scripts/build-app.sh (fills in __PROJECT__). A password you type is saved
+-- in your Keychain through a private temp file (never on a command line), then deleted.
 property proj : "__PROJECT__"
 property stopFile : "/tmp/wifi-tplink.stop"
 property logFile : "/tmp/wifi-tplink.log"
@@ -21,6 +21,42 @@ on stopBridge()
 		delay 1
 	end repeat
 end stopBridge
+
+on esc(t)
+	set AppleScript's text item delimiters to "\\"
+	set parts to text items of t
+	set AppleScript's text item delimiters to "\\\\"
+	set t to parts as text
+	set AppleScript's text item delimiters to "\""
+	set parts to text items of t
+	set AppleScript's text item delimiters to "\\\""
+	set t to parts as text
+	set AppleScript's text item delimiters to ""
+	return t
+end esc
+
+-- Ask for the password (hidden; press Show to see and check it) and save it. Returns true if saved.
+on askAndSave(ssid)
+	set d to display dialog "Password for \"" & ssid & "\":" with title ttl default answer "" with hidden answer buttons {"Cancel", "Show", "Save"} default button "Save"
+	set pw to text returned of d
+	if button returned of d is "Show" then
+		set d to display dialog "Password for \"" & ssid & "\" (visible):" with title ttl default answer pw buttons {"Cancel", "Save"} default button "Save"
+		set pw to text returned of d
+	end if
+	if pw is "" then return false
+	set f to my sh("umask 077; mktemp /tmp/wifipw.XXXXXX")
+	set fh to open for access POSIX file f with write permission
+	set eof of fh to 0
+	write "add-generic-password -s alfa-netd -a \"" & my esc(ssid) & "\" -w \"" & my esc(pw) & "\"" & linefeed to fh as «class utf8»
+	close access fh
+	try
+		do shell script "security -i < " & quoted form of f & "; rm -f " & quoted form of f
+	on error
+		do shell script "rm -f " & quoted form of f
+		return false
+	end try
+	return true
+end askAndSave
 
 on quit
 	try
@@ -69,8 +105,12 @@ on run
 	try
 		set acct to my sh("./scripts/wifi-acct.sh " & quoted form of ssid)
 	on error
-		display alert "Password not saved yet" message "Save it once in Terminal (type the password yourself, not here):" & return & return & "security add-generic-password -s alfa-netd -a \"" & ssid & "\" -w"
-		return
+		try
+			if not my askAndSave(ssid) then return
+		on error number -128
+			return
+		end try
+		set acct to ssid
 	end try
 	
 	try
