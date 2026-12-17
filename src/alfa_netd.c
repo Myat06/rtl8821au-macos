@@ -84,6 +84,9 @@ static void set_dns(const char *ifn, const uint8_t dns[4]) {
     fprintf(p, "open\n");
     fprintf(p, "d.init\n");
     fprintf(p, "d.add ServerAddresses * %u.%u.%u.%u\n", dns[0], dns[1], dns[2], dns[3]);
+    /* Empty match domain = matches every name, so this resolver is tried before the
+     * other interfaces' (e.g. a USB LAN's) instead of after their timeouts. */
+    fprintf(p, "d.add SupplementalMatchDomains * \"\"\n");
     fprintf(p, "set State:/Network/Service/%s/DNS\n", ifn);
     fprintf(p, "quit\n");
     pclose(p);
