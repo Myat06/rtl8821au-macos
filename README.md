@@ -105,6 +105,45 @@ It scans for the network, connects, runs DHCP and brings up a `utun`
 interface. Add `--default` to route all traffic through the adapter. Stop it
 with Ctrl-C; it leaves the network cleanly and restores your routes.
 
+## Menu bar app
+
+`Wi-Fi TP-Link.app` puts the client in the menu bar (an antenna with "TP", so
+it is not confused with the Mac's own Wi-Fi). Tested with a TP-Link Archer T2U
+Nano (`2357:011e`) on an M4 MacBook Air.
+
+Build and install (needs Xcode command line tools and Homebrew `libusb` for the
+build only; the app bundles `scan`, `alfa-netd` and libusb):
+
+```bash
+./scripts/build-app.sh
+cp -R "Wi-Fi TP-Link.app" /Applications/
+```
+
+Use: click the icon, pick a network (strongest first), type its password the
+first time (it is saved in your Keychain; "Show password" lets you check it),
+then your Mac login password at the macOS prompt. The menu shows the network,
+IP address, time connected and packet counts, and has Reconnect, Disconnect and
+Open at Login.
+
+- Only 2.4 GHz networks with WPA2-Personal (a single password) are listed;
+  5 GHz, WPA3-only, WPA2-Enterprise and login-page (captive portal) networks
+  do not work with this adapter yet.
+- All of the Mac's traffic goes through the adapter while connected, and the
+  Mac's own Wi-Fi is turned off; both are restored on Disconnect.
+- If the network drops the connection, the AP disappears, or the Mac wakes from
+  sleep without a working link, the app reconnects on its own (up to 5 tries).
+- Packet loss is noticeable (about 25-50% of pings in tests), so pages can load
+  slowly at times.
+- On connect the app installs the daemon root-owned in
+  `/usr/local/libexec/tplink-wifi` (macOS does not let a root process run files
+  from your Documents or Desktop).
+
+Remove everything (asks before deleting saved passwords):
+
+```bash
+./scripts/uninstall-app.sh
+```
+
 ## Tools
 
 | Tool | Purpose | Needs sudo |

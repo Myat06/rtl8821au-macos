@@ -3,6 +3,7 @@
 // through the macOS admin prompt), shows the connection state in the menu bar.
 // Built by scripts/build-app.sh. Passwords live in the login Keychain (service "alfa-netd").
 import AppKit
+import ServiceManagement
 
 let svc = "alfa-netd"
 let logPath = "/tmp/wifi-tplink.log"
@@ -209,6 +210,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             add("Change Password…", #selector(changePassword))
         }
         menu.addItem(.separator())
+        let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
+        login.target = self; login.state = SMAppService.mainApp.status == .enabled ? .on : .off; menu.addItem(login)
         info("2.4 GHz WPA2 networks only")
         let q = NSMenuItem(title: "Quit", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"); menu.addItem(q)
     }
@@ -216,6 +219,15 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: actions
 
     @objc func scanAgain() { scan() }
+
+    @objc func toggleLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
+            else { try SMAppService.mainApp.register() }
+        } catch {
+            alert("Could not change Open at Login", "\(error.localizedDescription)\nYou can add the app in System Settings > General > Login Items.")
+        }
+    }
 
     func scan() {
         set(.scanning); scanError = nil
