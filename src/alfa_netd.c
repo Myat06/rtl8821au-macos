@@ -72,6 +72,7 @@ static char g_wifi_dev[16] = "";   /* Apple Wi-Fi device (e.g. en0) */
 static int  g_wifi_off = 0;         /* we turned Apple Wi-Fi off */
 static volatile sig_atomic_t g_stop = 0;
 static const char *g_stop_file = NULL;
+static const char *g_reconnect_file = NULL;  /* --reconnect-file: exit 3 (lost) once it exists, e.g. after sleep */
 static volatile sig_atomic_t g_lost = 0;  /* AP dropped us: exit code 3 so a caller can reconnect */
 static int g_deauth_to_us = 0;            /* a deauth/disassoc addressed to us (or broadcast) was seen */   /* --stop-file: stop cleanly once this file exists (for the Mac app) */
 
@@ -575,6 +576,7 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[a], "--default")) want_default = 1;
         else if (!strcmp(argv[a], "--psk-stdin")) psk_stdin = 1;
         else if (!strcmp(argv[a], "--stop-file") && a + 1 < argc) g_stop_file = argv[++a];
+        else if (!strcmp(argv[a], "--reconnect-file") && a + 1 < argc) g_reconnect_file = argv[++a];
         else { printf("Unknown option: %s\nUsage: sudo %s <ssid> [--default] [--psk-stdin]\n", argv[a], argv[0]); return 1; }
     }
 
@@ -816,6 +818,10 @@ int main(int argc, char **argv) {
         if (time(NULL) != last) {
             last = time(NULL);
             if (g_stop_file && access(g_stop_file, F_OK) == 0) g_stop = 1;
+            if (g_reconnect_file && access(g_reconnect_file, F_OK) == 0) {
+                unlink(g_reconnect_file);
+                fprintf(stderr, "[link] reconnect requested\n"); g_lost = 1; g_stop = 1;
+            }
             /* Lost: dropped by the AP and nothing unicast received for 20 s. Seen live on campus
              * Wi-Fi: after a deauth, unicast RX froze while the bridge stayed up for minutes. */
             static long uni_last = -1; static time_t uni_t = 0;

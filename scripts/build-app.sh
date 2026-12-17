@@ -9,6 +9,8 @@ APP="Wi-Fi TP-Link.app"; C="$APP/Contents"; R="$C/Resources"
 rm -rf "$APP"; mkdir -p "$C/MacOS" "$R"
 swiftc -O -o "$C/MacOS/WiFiTPLink" gui/WiFiTPLink.swift
 cp scan alfa-netd scripts/wifi-gui-run.sh "$R/"
+ICONSET=$(mktemp -d)/AppIcon.iconset
+swift gui/make-icon.swift "$ICONSET" && iconutil -c icns "$ICONSET" -o "$R/AppIcon.icns"
 LIB=$(otool -L alfa-netd | awk '/libusb/ {print $1}')
 cp "$LIB" "$R/libusb-1.0.0.dylib"; chmod 755 "$R/libusb-1.0.0.dylib"
 install_name_tool -id @executable_path/libusb-1.0.0.dylib "$R/libusb-1.0.0.dylib" 2>/dev/null
@@ -21,6 +23,7 @@ cat > "$C/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>local.wifi-tplink</string>
   <key>CFBundleExecutable</key><string>WiFiTPLink</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleShortVersionString</key><string>2.0</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>

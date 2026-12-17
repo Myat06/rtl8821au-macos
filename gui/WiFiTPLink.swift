@@ -7,6 +7,7 @@ import AppKit
 let svc = "alfa-netd"
 let logPath = "/tmp/wifi-tplink.log"
 let stopPath = "/tmp/wifi-tplink.stop"
+let reconnectPath = "/tmp/wifi-tplink.reconnect"   // the daemon reconnects once this exists
 let libDir = "/usr/local/libexec/tplink-wifi"
 
 struct Network { let name: String; let signal: Int; let channels: String }
@@ -73,6 +74,8 @@ func parseScan(_ text: String) -> [Network] {
     return nets
 }
 
+func requestReconnect() { FileManager.default.createFile(atPath: reconnectPath, contents: nil) }
+
 // MARK: - app
 
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -91,6 +94,18 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateIcon()
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
         if case .idle = state { scan() }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { self?.checkAfterWake() }
+        }
+    }
+
+    /// After sleep the AP has usually dropped us without the daemon hearing it: if the
+    /// gateway does not answer, ask for a reconnect (no password prompt needed).
+    func checkAfterWake() {
+        guard case .connected = state, let gw = logValue("GW ", " ") else { return }
+        DispatchQueue.global().async {
+            if run("/sbin/ping", ["-c", "3", "-t", "8", gw]).0 != 0 { requestReconnect() }
+        }
     }
 
     func applicationWillTerminate(_ n: Notification) {
@@ -177,6 +192,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 info("Packets sent \(v("utun_out")) · received \(v("rx_ip"))")
             }
             menu.addItem(.separator())
+            add("Reconnect", #selector(reconnectNow))
             add("Disconnect", #selector(disconnect))
         }
         if case .idle = state {
@@ -254,10 +270,12 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // The whole job is backgrounded with every stream redirected: otherwise `do shell script`
         // waits for it to end and the app freezes for the whole session.
         let cmd = "{ install -d -o root -g wheel -m 755 \(libDir) && install -o root -g wheel -m 755 \(files) \(libDir)/ && rm -rf \(shq(stage)) && "
-            + "\(libDir)/wifi-gui-run.sh \(shq(a)) \(shq(pskPath)) \(shq(stopPath)); } > \(shq(logPath)) 2>&1 < /dev/null &"
+            + "\(libDir)/wifi-gui-run.sh \(shq(a)) \(shq(pskPath)) \(shq(stopPath)) \(shq(reconnectPath)); } > \(shq(logPath)) 2>&1 < /dev/null &"
         set(.connecting(name)); connectStarted = Date()
         if !runAsAdmin(cmd) { unlink(pskPath); try? FileManager.default.removeItem(atPath: stage); set(.idle) }
     }
+
+    @objc func reconnectNow() { requestReconnect() }
 
     @objc func disconnect() {
         set(.stopping); stopAsked = Date()
